@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.Python
+build/
+dist/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# OS / editor cruft
+.DS_Store
+.vscode/
+.idea/
+
+# Training data (not part of the required submission structure -- only the
+# trained model.pkl / transformer.pkl artifacts and test_data/ are needed)
+gold_churn_data.csv

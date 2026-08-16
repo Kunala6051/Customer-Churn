@@ -1,0 +1,10 @@
+2026-08-16 17:02:19,090 [INFO] Starting batch scoring run. input=test_data/all_customers.csv output=scored_customers.csv
+2026-08-16 17:02:19,109 [INFO] Loaded 100 customers from test_data/all_customers.csv
+2026-08-16 18:09:34,547 [INFO] Starting batch scoring run. input=test_data/all_customers.csv output=scored_customers.csv
+2026-08-16 18:09:34,554 [INFO] Loaded 100 customers from test_data/all_customers.csv
+2026-08-16 18:13:05,208 [INFO] Wrote scored output to scored_customers.csv
+2026-08-16 18:13:05,208 [INFO] Total requests: 100
+2026-08-16 18:13:05,209 [INFO] Failed requests: 0
+2026-08-16 18:13:05,209 [INFO] Successful requests: 100
+2026-08-16 18:13:05,211 [INFO] Average churn probability (successful requests only): 0.2697
+2026-08-16 18:13:05,212 [INFO] Batch scoring run complete.
