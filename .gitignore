@@ -17,6 +17,11 @@ env/
 .vscode/
 .idea/
 
-# Training data (not part of the required submission structure -- only the
-# trained model.pkl / transformer.pkl artifacts and test_data/ are needed)
+# Local secrets and test caches
+.env
+.pytest_cache/
+.coverage
+
+# Training dataset is supplied in the ZIP for local reproducibility.
+# Do not publish course data unless redistribution is permitted.
 gold_churn_data.csv

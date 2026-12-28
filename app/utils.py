@@ -1,97 +1,105 @@
-"""
-utils.py
-
-Helper functions used by app/main.py (the real-time inference API) and
-by batch.py indirectly (through the HTTP API it calls). Keeping this
-logic separate from main.py makes it independently testable and keeps
-main.py focused on routing.
-"""
-
-import os
+"""Shared feature contract and inference helpers."""
+from pathlib import Path
+import math
 import joblib
 import pandas as pd
 
-# Paths are resolved relative to this file so `python -m app.main` works
-# regardless of the directory the process is launched from.
-_APP_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.path.join(_APP_DIR, "model.pkl")
-TRANSFORMER_PATH = os.path.join(_APP_DIR, "transformer.pkl")
-SCHEMA_PATH = os.path.join(_APP_DIR, "feature_schema.pkl")
+APP_DIR = Path(__file__).resolve().parent
+MODEL_PATH = APP_DIR / "model.pkl"
+TRANSFORMER_PATH = APP_DIR / "transformer.pkl"
+SCHEMA_PATH = APP_DIR / "feature_schema.pkl"
 
-
-def load_artifacts():
-    """Load the trained model, fitted preprocessing pipeline, and the
-    expected feature schema from disk.
-
-    Returns:
-        (model, transformer, schema) tuple.
-
-    Raises:
-        FileNotFoundError: if any artifact is missing, with a clear message
-            pointing at train_model.py rather than a raw pickle traceback.
-    """
-    missing = [p for p in (MODEL_PATH, TRANSFORMER_PATH, SCHEMA_PATH) if not os.path.exists(p)]
-    if missing:
-        raise FileNotFoundError(
-            "Missing model artifact(s): "
-            f"{missing}. Run `python train_model.py` from the project root first."
-        )
-
-    model = joblib.load(MODEL_PATH)
-    transformer = joblib.load(TRANSFORMER_PATH)
-    schema = joblib.load(SCHEMA_PATH)
-    return model, transformer, schema
+YES_NO = ("Yes", "No")
+INTERNET_ADDON = (*YES_NO, "No internet service")
+CATEGORIES = {
+    "gender": ("Female", "Male"),
+    "Partner": YES_NO, "Dependents": YES_NO, "PhoneService": YES_NO,
+    "MultipleLines": (*YES_NO, "No phone service"),
+    "InternetService": ("DSL", "Fiber optic", "No"),
+    **{name: INTERNET_ADDON for name in (
+        "OnlineSecurity", "OnlineBackup", "DeviceProtection", "TechSupport",
+        "StreamingTV", "StreamingMovies")},
+    "Contract": ("Month-to-month", "One year", "Two year"),
+    "PaperlessBilling": YES_NO,
+    "PaymentMethod": ("Electronic check", "Mailed check",
+                      "Bank transfer (automatic)", "Credit card (automatic)"),
+}
+NUMERIC = ("SeniorCitizen", "tenure", "MonthlyCharges", "TotalCharges",
+           "tenure_years", "spend_per_month")
+DERIVED = ("tenure_years", "spend_per_month")
+FEATURES = ("gender", "SeniorCitizen", "Partner", "Dependents", "tenure",
+            "PhoneService", "MultipleLines", "InternetService", "OnlineSecurity",
+            "OnlineBackup", "DeviceProtection", "TechSupport", "StreamingTV",
+            "StreamingMovies", "Contract", "PaperlessBilling", "PaymentMethod",
+            "MonthlyCharges", "TotalCharges", *DERIVED)
+REQUIRED = tuple(k for k in FEATURES if k not in DERIVED)
+THRESHOLD = 0.5
 
 
 class InvalidCustomerPayload(ValueError):
-    """Raised when the incoming JSON is missing required customer fields."""
-    pass
+    """Invalid customer data; safe to expose to the client."""
 
 
-def customer_json_to_dataframe(customer_dict: dict, schema: dict) -> pd.DataFrame:
-    """Convert a single customer's JSON payload into a single-row DataFrame
-    with the exact column set and order the transformer was fit on.
-
-    Args:
-        customer_dict: the inner "customer" object from the request body,
-            e.g. {"gender": "Female", "SeniorCitizen": 0, ...}
-        schema: the dict produced by train_model.py (feature_schema.pkl),
-            containing "all_cols", "numerical_cols", "categorical_cols".
-
-    Raises:
-        InvalidCustomerPayload: if required fields are missing.
-    """
-    required_cols = schema["all_cols"]
-    missing_fields = [c for c in required_cols if c not in customer_dict]
-    if missing_fields:
-        raise InvalidCustomerPayload(
-            f"Missing required customer field(s): {missing_fields}"
-        )
-
-    # Build the row in the exact column order the transformer expects
-    row = {col: customer_dict[col] for col in required_cols}
-    df = pd.DataFrame([row], columns=required_cols)
-
-    # Match the dtype handling used at training time: TotalCharges (and any
-    # other numeric field) should tolerate stray strings/blanks gracefully
-    # rather than throwing, since a single bad field shouldn't crash the API.
-    for col in schema["numerical_cols"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    return df
+def load_artifacts():
+    """Load the three matched, locally trained artifacts once at startup."""
+    if not all(p.exists() for p in (MODEL_PATH, TRANSFORMER_PATH, SCHEMA_PATH)):
+        raise FileNotFoundError("Missing model artifacts. Run python train_model.py.")
+    model, transformer, schema = (joblib.load(p) for p in
+                                  (MODEL_PATH, TRANSFORMER_PATH, SCHEMA_PATH))
+    if tuple(schema["all_cols"]) != FEATURES:
+        raise RuntimeError("Feature schema mismatch. Retrain all artifacts together.")
+    return model, transformer, schema
 
 
-def predict_churn(customer_dict: dict, model, transformer, schema: dict) -> dict:
-    """Run the full inference path for one customer: JSON -> DataFrame ->
-    transform -> predict. Returns the response payload as a plain dict.
-    """
-    df = customer_json_to_dataframe(customer_dict, schema)
-    X_transformed = transformer.transform(df)
+def normalize_customer(customer):
+    if not isinstance(customer, dict):
+        raise InvalidCustomerPayload("'customer' must be a JSON object.")
+    if any(isinstance(v, (dict, list)) for v in customer.values()):
+        raise InvalidCustomerPayload("Customer values must be scalar.")
+    missing = [key for key in REQUIRED if key not in customer]
+    if missing:
+        raise InvalidCustomerPayload("Missing fields: " + ", ".join(missing))
+    row = {}
+    for key in FEATURES:
+        if key in DERIVED and (customer.get(key) is None or customer.get(key) == ""):
+            continue
+        value = customer.get(key)
+        if key in CATEGORIES:
+            if not isinstance(value, str) or value.strip() not in CATEGORIES[key]:
+                raise InvalidCustomerPayload(f"{key}: expected one of {', '.join(CATEGORIES[key])}.")
+            row[key] = value.strip()
+        elif key == "TotalCharges" and (value is None or str(value).strip() == ""):
+            row[key] = float("nan")  # training imputer handles missing total charges
+        else:
+            try:
+                if isinstance(value, bool):
+                    raise ValueError
+                number = float(value)
+                if not math.isfinite(number) or number < 0:
+                    raise ValueError
+            except (ValueError, TypeError, OverflowError):
+                raise InvalidCustomerPayload(f"{key}: enter a finite non-negative number.") from None
+            if key == "SeniorCitizen" and number not in (0, 1):
+                raise InvalidCustomerPayload("SeniorCitizen must be 0 or 1.")
+            if key == "tenure" and not number.is_integer():
+                raise InvalidCustomerPayload("tenure must be a whole number of months.")
+            row[key] = number
+    row.setdefault("tenure_years", row["tenure"] / 12)
+    row.setdefault("spend_per_month",
+                   row["TotalCharges"] / row["tenure"] if row["tenure"] else row["MonthlyCharges"])
+    return row
 
-    probability = float(model.predict_proba(X_transformed)[0, 1])
-    prediction = "Yes" if probability >= 0.5 else "No"
 
-    return {
-        "churn_probability": round(probability, 4),
-        "churn_prediction": prediction,
-    }
+def customer_json_to_dataframe(customer_dict, schema):
+    return pd.DataFrame([normalize_customer(customer_dict)], columns=schema["all_cols"])
+
+
+def score_rows(rows, model, transformer, schema):
+    frame = pd.DataFrame(rows, columns=schema["all_cols"])
+    probabilities = model.predict_proba(transformer.transform(frame))[:, list(model.classes_).index(1)]
+    return [{"churn_probability": round(float(p), 4),
+             "churn_prediction": "Yes" if p >= THRESHOLD else "No"} for p in probabilities]
+
+
+def predict_churn(customer_dict, model, transformer, schema):
+    return score_rows([normalize_customer(customer_dict)], model, transformer, schema)[0]

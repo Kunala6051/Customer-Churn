@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#102c35">
+<title>ChurnSignal · Retention workspace</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="layout">
+<aside class="sidebar">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">↗</span><span>Churn<span class="accent">Signal</span><small>RETENTION ANALYTICS</small></span></a>
+  <div class="nav-label">WORKSPACE</div>
+  <nav aria-label="Workspace">
+    <button class="nav active" data-view="predict" aria-current="page"><span aria-hidden="true">◎</span> Risk assessment</button>
+    <button class="nav" data-view="batch"><span aria-hidden="true">▤</span> Batch scoring</button>
+    <button class="nav" data-view="model"><span aria-hidden="true">◈</span> Model performance</button>
+  </nav>
+  <div class="sidebar-bottom"><div class="status"><i id="health-dot"></i><span id="health">Checking API…</span></div><div class="side-caption">Random Forest · v{{ metrics.version }}</div></div>
+</aside>
+<main>
+<header class="topbar"><div><span class="eyebrow">CUSTOMER INTELLIGENCE</span><h1 id="page-title">Risk assessment</h1></div><span class="top-chip"><i></i> ML inference workspace</span></header>
+<section id="predict" class="view">
+  <div class="intro"><div><h2>Understand who's at risk.</h2><p>Evaluate a telecom customer profile and estimate their likelihood of leaving.</p></div><button id="sample" class="button secondary">Load example</button></div>
+  <div class="workspace">
+    <form id="customer-form" class="panel form-panel">
+      <div class="panel-header"><div><h3>Customer profile</h3><p>Enter the customer’s account and subscription details.</p></div><span class="tiny-pill">19 inputs</span></div>
+      <div id="fields"></div>
+      <div class="form-footer"><p>Tenure-based features are calculated automatically.</p><button class="button primary" type="submit" id="predict-btn">Estimate churn risk <span aria-hidden="true">→</span></button></div>
+      <p id="predict-error" class="error" role="alert" hidden></p>
+    </form>
+    <div class="result-column">
+      <section class="panel result-panel" aria-live="polite">
+        <div class="panel-header"><div><h3>Churn estimate</h3><p>Model prediction</p></div><span id="risk-tag" class="risk-tag">Awaiting input</span></div>
+        <div class="gauge" id="gauge" style="--progress:0%;--gauge-color:#16847d"><div class="gauge-inner"><strong id="probability">—</strong><span>Churn probability</span></div></div>
+        <div class="scale"><span>0% · Lower risk</span><span>100% · Higher risk</span></div>
+        <div class="track"><div id="risk-bar"></div><i></i></div>
+        <div id="result-description" class="result-note">Complete the profile and run a prediction to see the model’s estimate.</div>
+        <div class="result-detail"><span>Decision threshold</span><strong>50%</strong></div>
+        <div class="result-detail"><span>Predicted churn</span><strong id="prediction">—</strong></div>
+      </section>
+      <section class="panel compact"><h3>How it works</h3><div class="step"><span>1</span><p>Clean and encode customer data</p></div><div class="step"><span>2</span><p>Score with the trained Random Forest</p></div><div class="step"><span>3</span><p>Review the probability and risk label</p></div><p class="muted note">An estimate for decision support, not a guarantee of customer behavior.</p></section>
+    </div>
+  </div>
+</section>
+<section id="batch" class="view" hidden>
+  <div class="intro"><div><h2>Score your customer portfolio.</h2><p>Upload a CSV of up to 500 customer profiles and export the results.</p></div><a href="/sample.csv" class="button secondary">Download example CSV</a></div>
+  <form id="batch-form" class="panel upload-panel">
+    <div><h3>Upload customer CSV</h3><p>Use the same customer feature columns as the prediction API. ID is optional.</p></div>
+    <label class="upload-zone"><span class="upload-icon">↑</span><strong id="file-label">Choose a CSV file</strong><span>UTF-8 · maximum 2 MB · 500 rows</span><input type="file" id="csv-file" name="file" accept=".csv,text/csv" required></label>
+    <button class="button primary" type="submit" id="batch-btn">Run batch scoring →</button>
+    <p id="batch-error" class="error" role="alert" hidden></p>
+  </form>
+  <div id="batch-results" hidden>
+    <div class="stats-grid" id="batch-stats"></div>
+    <section class="panel table-panel"><div class="panel-header"><div><h3>Scored customers</h3><p id="batch-note"></p></div><button id="download-results" class="button secondary">Export scored CSV</button></div>
+      <div class="table-scroll"><table><thead><tr><th>Customer ID</th><th>Probability</th><th>Prediction</th><th>Status</th></tr></thead><tbody id="results-body"></tbody></table></div>
+    </section>
+  </div>
+</section>
+<section id="model" class="view" hidden>
+  <div class="intro"><div><h2>Model evaluation.</h2><p>Measured on the stratified 20% holdout before the final full-data refit.</p></div></div>
+  <div class="stats-grid model-stats">
+    {% for label, key in [('Accuracy','accuracy'),('Precision','precision'),('Recall','recall'),('F1 score','f1'),('ROC AUC','roc_auc')] %}
+    <article class="panel stat"><span>{{ label }}</span><strong>{{ '%.1f'|format(metrics[key]*100) }}<small>%</small></strong><div class="mini-track"><i style="width:{{ metrics[key]*100 }}%"></i></div></article>
+    {% endfor %}
+  </div>
+  <div class="model-grid">
+    <section class="panel compact"><h3>Confusion matrix</h3><p class="muted">Rows are actual outcomes; columns are predictions.</p>
+      <div class="matrix"><span></span><span>Predicted No</span><span>Predicted Yes</span><span>Actual No</span><div class="matrix-good">{{ metrics.confusion_matrix[0][0] }}<small>True negative</small></div><div>{{ metrics.confusion_matrix[0][1] }}<small>False positive</small></div><span>Actual Yes</span><div>{{ metrics.confusion_matrix[1][0] }}<small>False negative</small></div><div class="matrix-good">{{ metrics.confusion_matrix[1][1] }}<small>True positive</small></div></div>
+    </section>
+    <section class="panel compact"><h3>Model configuration</h3><p class="muted">Reproducible preprocessing and training.</p>
+      {% for label, value in [('Algorithm', metrics.model),('Dataset rows', metrics.training_rows),('Holdout rows', metrics.holdout_rows),('Model features', metrics.features),('Trees / max depth', '200 / 8'),('scikit-learn', metrics.sklearn_version),('Random seed', metrics.seed)] %}
+      <div class="result-detail"><span>{{ label }}</span><strong>{{ value }}</strong></div>
+      {% endfor %}
+    </section>
+  </div>
+  <section class="panel compact"><h3>Monitoring plan</h3><p class="muted">Track score distributions and data drift between batches. Recompute precision and recall when outcomes become available. Retrain and version the model, transformer and feature schema together.</p></section>
+</section>
+<footer>ChurnSignal · Predict with Machine Learning <span>Course demonstration · Use sample or authorized data only</span></footer>
+</main>
+</div>
+<script id="initial-data" type="application/json">{{ {'sample':sample,'categories':categories}|tojson }}</script>
+<script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body></html>

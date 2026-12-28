@@ -1,108 +1,81 @@
-"""
-train_model.py
-
-Trains the churn prediction model and preprocessing pipeline used by the
-Flask API (app/main.py) and the batch scoring script (batch.py).
-
-This is not part of the required submission structure, but is included so
-model.pkl and transformer.pkl are reproducible from source rather than
-being opaque binary artifacts.
-
-Run once from the project root:
-    python train_model.py
-"""
-
-import pandas as pd
-import numpy as np
+"""Reproduce the matched churn model, transformer, schema and holdout metrics."""
+import argparse
+import json
+from pathlib import Path
 import joblib
+import pandas as pd
+import sklearn
 from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
-from sklearn.preprocessing import OneHotEncoder
-from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import (accuracy_score, precision_score, recall_score, f1_score,
+                             roc_auc_score, confusion_matrix)
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import OneHotEncoder
 
+from app.utils import FEATURES, NUMERIC, CATEGORIES, THRESHOLD
+
+ROOT = Path(__file__).resolve().parent
 RANDOM_STATE = 42
 
+
+def make_transformer():
+    return ColumnTransformer([
+        ("num", SimpleImputer(strategy="mean"), list(NUMERIC)),
+        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), list(CATEGORIES)),
+    ])
+
+
+def make_model():
+    return RandomForestClassifier(n_estimators=200, max_depth=8, random_state=RANDOM_STATE, n_jobs=1)
+
+
 def main():
-    df = pd.read_csv("gold_churn_data.csv")
-
-    # Creating X and y
-    X = df.drop("Churn", axis=1)
-    y = df["Churn"]
-
-    # Drop the row-index artifact left over from how the CSV was exported,
-    # plus the customer identifier -- neither is a real predictive feature,
-    # and neither appears in test_data/sample_input.json, which is what the
-    # deployed API will actually receive.
-    drop_cols = [c for c in ["Unnamed: 0", "customerID"] if c in X.columns]
-    X = X.drop(columns=drop_cols)
-
-    # Step 2: Convert 'TotalCharges' to numeric (handles spaces or non-numeric values)
-    X["TotalCharges"] = pd.to_numeric(X["TotalCharges"], errors="coerce")
-
-    # Step 3: Convert target column 'y' to binary values
-    y = y.map({"Yes": 1, "No": 0})
-
-    # Step 4: Identify column types
-    categorical_cols = X.select_dtypes(include=["object"]).columns.tolist()
-    numerical_cols = X.select_dtypes(include=["int64", "float64"]).columns.tolist()
-
-    print(f"Categorical columns ({len(categorical_cols)}): {categorical_cols}")
-    print(f"Numerical columns ({len(numerical_cols)}): {numerical_cols}")
-
-    # Step 5: Define preprocessing pipeline
-    # Note: newer scikit-learn (>=1.2) renamed OneHotEncoder's `sparse` argument
-    # to `sparse_output`. Using `sparse_output=False` here for compatibility
-    # with the scikit-learn version pinned in requirements.txt.
-    preprocessor = ColumnTransformer(transformers=[
-        ("num", SimpleImputer(strategy="mean"), numerical_cols),
-        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), categorical_cols),
-    ])
-
-    # Train/test split so we can sanity-check the trained model before saving it
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, default=ROOT / "gold_churn_data.csv")
+    args = parser.parse_args()
+    data = pd.read_csv(args.data)
+    X = data.loc[:, list(FEATURES)].copy()  # explicitly exclude identifier, target and export index
+    for name in NUMERIC:
+        X[name] = pd.to_numeric(X[name], errors="coerce")
+    y = data["Churn"].map({"Yes": 1, "No": 0})
+    if y.isna().any():
+        raise ValueError("Training target must contain only Yes and No.")
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=RANDOM_STATE, stratify=y
-    )
-
-    # Step 6: Fit the preprocessor on the training data only (avoids leakage),
-    # then transform both splits
-    X_train_transformed = preprocessor.fit_transform(X_train)
-    X_test_transformed = preprocessor.transform(X_test)
-
-    # Train the model
-    model = RandomForestClassifier(n_estimators=200, max_depth=8, random_state=RANDOM_STATE)
-    model.fit(X_train_transformed, y_train)
-
-    # Quick sanity check before saving
-    preds = model.predict(X_test_transformed)
-    print(f"Test accuracy:  {accuracy_score(y_test, preds):.4f}")
-    print(f"Test precision: {precision_score(y_test, preds):.4f}")
-    print(f"Test recall:    {recall_score(y_test, preds):.4f}")
-    print(f"Test F1:        {f1_score(y_test, preds):.4f}")
-
-    # Refit the preprocessor on the FULL dataset before shipping it, so the
-    # deployed pipeline has seen the widest possible range of category values
-    # (e.g. every PaymentMethod / InternetService option that exists in the data)
-    preprocessor_final = ColumnTransformer(transformers=[
-        ("num", SimpleImputer(strategy="mean"), numerical_cols),
-        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), categorical_cols),
-    ])
-    X_full_transformed = preprocessor_final.fit_transform(X)
-    model_final = RandomForestClassifier(n_estimators=200, max_depth=8, random_state=RANDOM_STATE)
-    model_final.fit(X_full_transformed, y)
-
-    joblib.dump(model_final, "app/model.pkl")
-    joblib.dump(preprocessor_final, "app/transformer.pkl")
-    print("\nSaved app/model.pkl and app/transformer.pkl")
-
-    # Save the exact column order/types the API must reconstruct from incoming JSON
-    joblib.dump(
-        {"numerical_cols": numerical_cols, "categorical_cols": categorical_cols,
-         "all_cols": list(X.columns)},
-        "app/feature_schema.pkl"
-    )
-    print("Saved app/feature_schema.pkl")
+        X, y, test_size=0.2, stratify=y, random_state=RANDOM_STATE)
+    transformer = make_transformer()
+    model = make_model()
+    model.fit(transformer.fit_transform(X_train), y_train)
+    probs = model.predict_proba(transformer.transform(X_test))[:, 1]
+    labels = (probs >= THRESHOLD).astype(int)
+    metrics = {
+        "model": "Random Forest", "version": "1.0.0",
+        "training_rows": len(data), "holdout_rows": len(X_test),
+        "training_split_rows": len(X_train), "threshold": THRESHOLD,
+        "seed": RANDOM_STATE, "features": len(FEATURES), "trees": 200, "max_depth": 8,
+        "accuracy": accuracy_score(y_test, labels),
+        "precision": precision_score(y_test, labels, zero_division=0),
+        "recall": recall_score(y_test, labels, zero_division=0),
+        "f1": f1_score(y_test, labels, zero_division=0),
+        "roc_auc": roc_auc_score(y_test, probs),
+        "confusion_matrix": confusion_matrix(y_test, labels, labels=[0, 1]).tolist(),
+        "sklearn_version": sklearn.__version__,
+        "dataset_churn_rate": float(y.mean()),
+        "baseline": {"mean_tenure": float(X["tenure"].mean()),
+                     "mean_monthly_charges": float(X["MonthlyCharges"].mean()),
+                     "contract_mix": X["Contract"].value_counts(normalize=True).to_dict()},
+    }
+    # Holdout metrics above use only the 80% training split; ship a new fit on all data.
+    transformer = make_transformer()
+    model = make_model()
+    model.fit(transformer.fit_transform(X), y)
+    dest = ROOT / "app"
+    joblib.dump(model, dest / "model.pkl", compress=3)
+    joblib.dump(transformer, dest / "transformer.pkl", compress=3)
+    joblib.dump({"all_cols": list(FEATURES), "numerical_cols": list(NUMERIC),
+                 "categorical_cols": list(CATEGORIES)}, dest / "feature_schema.pkl")
+    (dest / "model_metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+    print(json.dumps(metrics, indent=2))
 
 
 if __name__ == "__main__":

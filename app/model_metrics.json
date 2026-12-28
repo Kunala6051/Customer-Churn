@@ -1,0 +1,38 @@
+{
+  "model": "Random Forest",
+  "version": "1.0.0",
+  "training_rows": 7032,
+  "holdout_rows": 1407,
+  "training_split_rows": 5625,
+  "threshold": 0.5,
+  "seed": 42,
+  "features": 21,
+  "trees": 200,
+  "max_depth": 8,
+  "accuracy": 0.7953091684434968,
+  "precision": 0.6514084507042254,
+  "recall": 0.4946524064171123,
+  "f1": 0.5623100303951368,
+  "roc_auc": 0.8359264589405241,
+  "confusion_matrix": [
+    [
+      934,
+      99
+    ],
+    [
+      189,
+      185
+    ]
+  ],
+  "sklearn_version": "1.8.0",
+  "dataset_churn_rate": 0.26578498293515357,
+  "baseline": {
+    "mean_tenure": 32.421786120591584,
+    "mean_monthly_charges": 64.79820819112628,
+    "contract_mix": {
+      "Month-to-month": 0.551052332195677,
+      "Two year": 0.2396188850967008,
+      "One year": 0.20932878270762229
+    }
+  }
+}

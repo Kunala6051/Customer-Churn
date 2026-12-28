@@ -1,167 +1,147 @@
-# Customer Churn API
+# ChurnSignal — Customer Retention Analytics
 
-A deployed version of the customer churn prediction model built earlier in this
-course: a Random Forest classifier served behind a real-time Flask API, plus a
-batch scoring pipeline that scores a full customer file overnight through that
-same API.
+ChurnSignal estimates the probability that a telecom customer will leave using a trained Random Forest. The project extends the original Customer-Churn coursework repository: it retains its Flask prediction contract and HTTP-based batch pipeline, and adds a responsive browser dashboard, reproducible model evaluation, deployment configuration and regression tests.
 
-## Project Structure
+## Quick start (Python 3.12)
 
-```
-customer-churn-api/
-│
-├── app/
-│   ├── __init__.py        # empty file, makes 'app' a module
-│   ├── main.py             # Flask application, run via `python -m app.main`
-│   ├── model.pkl            # Trained churn model (RandomForestClassifier)
-│   ├── transformer.pkl      # Preprocessing pipeline (ColumnTransformer)
-│   └── utils.py              # Helper functions (loading artifacts, JSON -> prediction)
-│
-├── test_data/
-│   ├── sample_input.json     # JSON input for /predict endpoint
-│   └── all_customers.csv     # CSV input for batch scoring
-│
-├── batch.py                  # Batch scoring script
-├── requirements.txt          # Python dependencies
-├── train_model.py            # Reproduces model.pkl / transformer.pkl from gold_churn_data.csv
-├── README.md                  # This file
-└── .gitignore
-```
-
-`train_model.py` is included for reproducibility (so `model.pkl` and
-`transformer.pkl` aren't opaque binary files with no source), but it is not
-part of the required run path — `model.pkl` and `transformer.pkl` are already
-trained and committed, so the API works out of the box.
-
-## Setup
+Run from the project root.
 
 ```bash
-cd customer-churn-api
-pip install -r requirements.txt
-```
-
-## 1. Running the Real-Time API
-
-From the project root, run as a module (this matters — it's what makes the
-relative imports in `app/main.py` work):
-
-```bash
+python -m venv .venv
+# macOS / Linux:
+source .venv/bin/activate
+# Windows PowerShell (instead of the line above):
+# .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 python -m app.main
 ```
 
-The API listens on `localhost:8000`.
+Open **http://localhost:8000/**. Model artifacts are bundled; training is not required to start the API. No API key, frontend build, database or third-party service is needed.
 
-**Endpoint: `POST /predict`**
+The user interface has three sections:
+- **Risk assessment:** enter a customer profile or load the bundled example, then view the predicted probability and Yes/No outcome.
+- **Batch scoring:** download the example CSV or upload your own (UTF-8, at most 500 customers, 2 MB per request); see scores, row validation failures and download a results CSV.
+- **Model performance:** holdout metrics, confusion matrix and reproducible model configuration.
 
-Request body:
+## Coursework API
 
-```json
-{
-  "customer": {
-    "gender": "Female",
-    "SeniorCitizen": 0,
-    "Partner": "Yes",
-    "Dependents": "No",
-    "tenure": 1,
-    "PhoneService": "No",
-    "MultipleLines": "No phone service",
-    "InternetService": "DSL",
-    "OnlineSecurity": "No",
-    "OnlineBackup": "Yes",
-    "DeviceProtection": "No",
-    "TechSupport": "No",
-    "StreamingTV": "No",
-    "StreamingMovies": "No",
-    "Contract": "Month-to-month",
-    "PaperlessBilling": "Yes",
-    "PaymentMethod": "Electronic check",
-    "MonthlyCharges": 29.85,
-    "TotalCharges": 29.85,
-    "tenure_years": 0.0833,
-    "spend_per_month": 29.85
-  }
-}
-```
-
-Response:
-
-```json
-{
-  "churn_probability": 0.62,
-  "churn_prediction": "Yes"
-}
-```
-
-Quick manual test (in a second terminal, once the server is running):
+The existing API remains available on port 8000, and uses the original top-level `customer` JSON structure and exact prediction response keys.
 
 ```bash
-curl -X POST http://localhost:8000/predict \
-  -H "Content-Type: application/json" \
-  -d @test_data/sample_input.json
+curl http://localhost:8000/health
+curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -d @test_data/sample_input.json
 ```
 
-There's also a `GET /health` endpoint (not required by the assignment spec,
-but used by `batch.py` to wait for the API to be ready before sending traffic).
+Use `curl.exe` on Windows PowerShell. The JSON file contains every supported field. The 19 base fields are required; the two engineered fields `tenure_years` and `spend_per_month` are optional and calculated from tenure and charges when absent. The supplied engineered values are accepted for existing clients. Blank/null TotalCharges uses the trained numerical imputer. Other numeric values must be finite and non-negative; tenure must be a whole number and SeniorCitizen must be 0 or 1. Categorical values must match the supported telecom feature categories. Missing or malformed input produces HTTP 400 with an error message.
 
-## 2. Running the Batch Scoring Pipeline
+| Endpoint | Behavior |
+| --- | --- |
+| GET / | Dashboard |
+| GET /health | Returns {"status":"ok"} |
+| POST /predict | Returns churn_probability (0–1), churn_prediction (Yes/No) |
+| POST /api/batch | Multipart CSV with file field; returns summary and row-level results |
+| GET /api/model | Holdout metrics and metadata |
+| GET /sample.csv | Sample customer CSV download |
 
-With the API already running in another terminal:
+A score of 0.5 or above results in Yes; below 0.5 results in No (threshold is applied before the response is rounded). Scores are model estimates, not calibrated guarantees.
+
+## Required HTTP batch scoring
+
+Leave the server running and open a second terminal.
 
 ```bash
 python batch.py --input test_data/all_customers.csv
 ```
 
-This reads every row of the input CSV, sends each customer to
-`http://localhost:8000/predict`, and writes:
+The CLI sends every customer row to `/predict` separately, preserves original input columns in `scored_customers.csv`, adds probability, prediction and request_error, and logs total requests, successful requests, failures and mean probability in `logs/batch_log.txt`. The process exits nonzero on row failures. A successful sample run is bundled. It can also run against a deployed server:
 
-- **`scored_customers.csv`** — the original input columns plus
-  `churn_probability`, `churn_prediction`, and `request_error` (null unless
-  that row's request failed).
-- **`logs/batch_log.txt`** — timestamps, total requests, failed requests, and
-  the average churn probability across successful requests, via Python's
-  `logging` module.
+```bash
+python batch.py --input test_data/all_customers.csv --api-url https://YOUR-SERVICE.onrender.com/predict --output scored_customers.csv
+```
 
-## Maintenance Plan
+For nightly execution, schedule the command on a trusted system using cron or Task Scheduler with an absolute input/output path and the Python interpreter in the project's virtual environment. The browser upload is for interactive scoring, while the CLI exercises the original required HTTP integration.
 
-### 🧠 Retraining
+## Train and evaluate
 
-Retrain on a fixed monthly schedule rather than continuously, since churn
-labels only become known weeks after the fact (a customer has to actually
-stay or leave before the label is real) — retraining more often than the
-label lag allows would just mean retraining on stale ground truth. Trigger an
-**early** retrain outside that schedule if monitored performance (see Drift
-Detection) drops past a set threshold, or after a major business change (a
-new pricing tier, a new contract type, a merger) that could shift customer
-behavior faster than the monthly cycle would catch. Retraining should reuse
-`train_model.py` against the latest `gold_churn_data.csv` snapshot, and every
-retrain should be evaluated on a held-out set with the same metrics used
-during development (accuracy, precision, recall, F1) before being promoted
-to replace the production `model.pkl`.
+```bash
+python train_model.py
+```
 
-### 📉 Drift Detection
+The supplied `gold_churn_data.csv` contains 7,032 rows from the course reference archive. The original and reference projects contained byte-identical sample CSVs. The training script uses the same feature contract and original 200-tree depth-8 Random Forest design, excludes identifiers and the export index, converts numeric fields, encodes Yes/No labels, imputes numeric missing values and one-hot encodes categoricals. It fits preprocessing only on the 80% training partition before measuring the 20% stratified holdout with seed 42. It then fits fresh artifacts on all available rows for deployment.
 
-Monitor two different kinds of drift separately. **Data drift**: track the
-distribution of key input features (tenure, MonthlyCharges, contract type
-mix) batch-over-batch, and flag when they shift meaningfully from the
-training distribution — this can be as simple as comparing monthly summary
-statistics, or more formally with a population stability index. **Prediction
-drift**: track the average predicted churn probability from `batch_log.txt`
-over time; a sudden jump or drop with no corresponding business change is a
-signal something upstream broke (a feature pipeline bug, a schema change)
-rather than a genuine shift in customer behavior. Where true labels are
-available with a lag, periodically recompute real accuracy/recall on scored
-customers to catch silent performance decay that input-distribution
-monitoring alone would miss.
+The held-out metrics (not measured on the full-data deployment model) are recorded in `app/model_metrics.json`:
 
-### 🗃 Versioning
+| Metric | Score |
+|---|---:|
+| Accuracy | 79.53% |
+| Precision | 65.14% |
+| Recall | 49.47% |
+| F1 | 56.23% |
+| ROC AUC | 83.59% |
 
-Version `model.pkl` and `transformer.pkl` together as a matched pair (never
-deploy one without the other, since a mismatched transformer/model pair will
-silently produce garbage predictions) — tag each pair with a version string
-and the training date, e.g. `model_v1.2_2026-08-14.pkl`, and keep the last
-few versions retrievable for rollback. Track `feature_schema.pkl` alongside
-them, since a schema change (a renamed or added field) has to be versioned
-in lockstep with the model that expects it. Document every retrain in a
-simple changelog (date, data snapshot used, resulting metrics, and reason
-for retraining) so it's always possible to answer "what changed and why" for
-any model currently or previously in production.
+Recall is moderate: the model can miss churners. Use the score as a prioritization aid and evaluate model fairness, calibration, and performance on new data before any operational use. Demographic fields are retained for coursework compatibility; review whether they are appropriate before real-world deployment.
+
+Only use trusted model artifacts; loading pickle/joblib files from untrusted sources is unsafe. Keep scikit-learn pinned to the version that trained the bundle. Dataset provenance: the gold training CSV was supplied in the reference archive. It is included in the ZIP for local retraining but deliberately ignored by Git, preserving the original repository policy. Only force-add the dataset if the course permits redistribution. The hosted demo does not need the training CSV; a Git-only clone needs the course dataset supplied separately for retraining.
+
+## Deploy to Render (Docker)
+
+1. Push the project to the existing GitHub repository.
+2. In Render, choose a new Web Service and connect that repository, using Docker as the runtime (or use New Blueprint with the included `render.yaml`).
+3. Use the repository root and included Dockerfile. The container starts Gunicorn with one worker, four threads, access logs and a 120-second timeout. It binds to `0.0.0.0:$PORT` (defaults to 8000).
+4. Health-check path: `/health`. No environment variables or secrets are required for the demo.
+5. Open the assigned HTTPS service URL and test both the home page and health endpoint.
+
+The provided blueprint uses the free plan; review available plans and platform limits in your account. Free hosting may sleep or cold-start. The public demonstration has no login, persistent customer store or account-level rate limits. Do not upload production customer data or sensitive personal information; add access controls, rate limits, appropriate data handling and observability before real deployment.
+
+Test locally under Gunicorn (Linux/macOS):
+
+```bash
+python -m gunicorn --bind 0.0.0.0:8000 --workers 1 --threads 4 --timeout 120 app.main:app
+```
+
+Or using Docker:
+
+```bash
+docker build -t churnsignal .
+docker run --rm -p 8000:8000 churnsignal
+```
+
+Docker and hosted deployment require an available Docker engine/hosting account. The local Gunicorn startup and endpoints have been exercised; this archive does not create a live hosted service.
+
+## Tests
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Tests cover the dashboard, health, prediction contract, malformed and invalid input, engineered features, sample batch scoring, partial failures, oversized uploads and model metrics. GitHub Actions runs the tests on pushes and pull requests.
+
+## Model maintenance plan
+
+- **Retraining:** use newly labeled customer outcomes each month or after major pricing/product changes. Evaluate a fresh holdout and compare accuracy, precision, recall, F1, ROC AUC and business costs against the prior version before promotion.
+- **Data drift:** compare monthly tenure and charges means, contract mix and category distributions against the training baseline in model_metrics.json. Investigate material shifts; use distribution metrics such as PSI when enough observations are available.
+- **Prediction drift:** track the CLI log's mean predicted probability and score distribution, failure rate, and eventual actual outcomes. Input or prediction drift does not by itself prove a loss of accuracy.
+- **Versioning:** publish model.pkl, transformer.pkl, feature_schema.pkl and model_metrics.json together in a tagged Git release. Record source dataset, training date, model version, dependency pins and measured results. Retain a known-good release for rollback.
+
+## Files
+
+```text
+app/                 Flask API, inference helpers, matched artifacts
+  templates/         Browser dashboard
+  static/            Responsive CSS and client-side JS
+test_data/           Existing example JSON and CSV
+tests/               Regression tests
+gold_churn_data.csv  Course-supplied training data
+train_model.py       Reproducible model training
+batch.py             HTTP-based batch scoring
+scored_customers.csv Example CLI output
+logs/batch_log.txt   Example batch log
+Dockerfile           Production container
+render.yaml          Render blueprint
+.github/workflows/   Continuous integration
+```
+
+## Scope
+
+This update was based on the repository's documented coursework requirements and the provided reference archive, rather than a separate official rubric. It preserves the expected API and batch interface, training and maintenance plan; confirm any institution-specific submission rules separately.

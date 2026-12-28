@@ -14,7 +14,6 @@ Assumes the API from app/main.py is already running on localhost:8000
 """
 
 import argparse
-import json
 import logging
 import math
 import os
@@ -25,7 +24,7 @@ import pandas as pd
 import requests
 
 API_URL = "http://localhost:8000/predict"
-HEALTH_URL = "http://localhost:8000/health"
+
 
 # Columns that exist in the raw customer CSV but are not model features --
 # these get stripped out before building each request payload. This list is
@@ -67,13 +66,13 @@ def row_to_customer_payload(row: pd.Series) -> dict:
     return {"customer": customer}
 
 
-def wait_for_api(logger: logging.Logger, timeout_seconds: int = 15) -> bool:
+def wait_for_api(logger: logging.Logger, api_url: str, timeout_seconds: int = 15) -> bool:
     """Poll the health endpoint briefly before sending real traffic, so a
     cold-started API doesn't cause the first several requests to fail."""
     start = time.time()
     while time.time() - start < timeout_seconds:
         try:
-            resp = requests.get(HEALTH_URL, timeout=2)
+            resp = requests.get(api_url.rsplit("/", 1)[0] + "/health", timeout=2)
             if resp.status_code == 200:
                 return True
         except requests.exceptions.RequestException:
@@ -83,11 +82,11 @@ def wait_for_api(logger: logging.Logger, timeout_seconds: int = 15) -> bool:
     return False
 
 
-def run_batch(input_path: str, output_path: str, logger: logging.Logger):
+def run_batch(input_path: str, output_path: str, logger: logging.Logger, api_url: str = API_URL):
     df = pd.read_csv(input_path)
     logger.info(f"Loaded {len(df)} customers from {input_path}")
 
-    wait_for_api(logger)
+    wait_for_api(logger, api_url)
 
     total_requests = 0
     failures = 0
@@ -102,11 +101,13 @@ def run_batch(input_path: str, output_path: str, logger: logging.Logger):
         payload = row_to_customer_payload(row)
 
         try:
-            response = requests.post(API_URL, json=payload, timeout=10)
+            response = requests.post(api_url, json=payload, timeout=10)
             if response.status_code == 200:
                 result = response.json()
                 probability = result.get("churn_probability")
                 prediction = result.get("churn_prediction")
+                if not isinstance(probability, (int, float)) or not 0 <= probability <= 1 or prediction not in ("Yes", "No"):
+                    raise ValueError("Invalid prediction response from API")
                 predicted_probabilities.append(probability)
                 predicted_labels.append(prediction)
                 request_errors.append(None)
@@ -120,7 +121,7 @@ def run_batch(input_path: str, output_path: str, logger: logging.Logger):
                 predicted_labels.append(None)
                 request_errors.append(error_msg)
 
-        except requests.exceptions.RequestException as e:
+        except (requests.exceptions.RequestException, ValueError, AttributeError) as e:
             failures += 1
             logger.error(f"Row {idx} (customerID={row.get('customerID', 'unknown')}) raised exception: {e}")
             predicted_probabilities.append(None)
@@ -131,6 +132,8 @@ def run_batch(input_path: str, output_path: str, logger: logging.Logger):
     df["churn_prediction"] = predicted_labels
     df["request_error"] = request_errors
 
+    from pathlib import Path
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(output_path, index=False)
     logger.info(f"Wrote scored output to {output_path}")
 
@@ -150,15 +153,17 @@ def main():
     parser.add_argument("--input", required=True, help="Path to input CSV, e.g. test_data/all_customers.csv")
     parser.add_argument("--output", default="scored_customers.csv", help="Path to write scored output CSV")
     parser.add_argument("--logs-dir", default="logs", help="Directory to write batch_log.txt into")
+    parser.add_argument("--api-url", default=os.getenv("CHURN_API_URL", API_URL), help="Full URL of the /predict endpoint")
     args = parser.parse_args()
 
     logger = setup_logging(args.logs_dir)
     logger.info(f"Starting batch scoring run. input={args.input} output={args.output}")
 
-    run_batch(args.input, args.output, logger)
+    total, failures, _ = run_batch(args.input, args.output, logger, args.api_url)
 
     logger.info("Batch scoring run complete.")
+    return 1 if failures or not total else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
