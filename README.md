@@ -1,5 +1,7 @@
 # ChurnSignal — Customer Retention Analytics
 
+Live Demo: https://churnsignal.onrender.com/
+
 ChurnSignal estimates the probability that a telecom customer will leave using a trained Random Forest. The project extends the original Customer-Churn coursework repository: it retains its Flask prediction contract and HTTP-based batch pipeline, and adds a responsive browser dashboard, reproducible model evaluation, deployment configuration and regression tests.
 
 ## Quick start (Python 3.12)
